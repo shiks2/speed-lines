@@ -4,6 +4,7 @@ import uuid
 from typing import Any
 from playwright.sync_api import sync_playwright, Browser, Page, Playwright
 
+from .clock import StandDownError, TrustedClock, stand_down_message
 from .constants import HOME_URL
 
 
@@ -18,9 +19,15 @@ class RateLimitError(RailwayApiError):
 class BrowserClient:
     """Manages Playwright lifecycle and executes fetch() inside the browser context."""
 
-    def __init__(self, headless: bool = False, timeout_ms: int = 15_000) -> None:
+    def __init__(
+        self,
+        headless: bool = False,
+        timeout_ms: int = 15_000,
+        clock: TrustedClock | None = None,
+    ) -> None:
         self._headless = headless
         self._timeout_ms = timeout_ms
+        self._clock = clock or TrustedClock()
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
         self._page: Page | None = None
@@ -29,12 +36,20 @@ class BrowserClient:
         self._pw = sync_playwright().start()
         self._browser = self._pw.firefox.launch(headless=self._headless)
         self._page = self._browser.new_page()
-        self.refresh_session()
+        if not self._clock.synced:
+            self._clock.sync()
+        if not self._clock.in_stand_down_window():
+            self.refresh_session()
         return self
+
+    def _guard_stand_down(self) -> None:
+        if self._clock.in_stand_down_window():
+            raise StandDownError(stand_down_message())
 
     def refresh_session(self) -> None:
         if not self._page:
             raise RuntimeError("BrowserClient must be used inside a 'with' block.")
+        self._guard_stand_down()
         self._page.goto(HOME_URL, wait_until="domcontentloaded", timeout=30_000)
         time.sleep(3)  # Allow Akamai scripts to settle cookies
 
@@ -88,6 +103,7 @@ class BrowserClient:
     def fetch_json(
         self, url: str, method: str = "GET", payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:
+        self._guard_stand_down()
         for attempt in range(2):
             res = self._eval_fetch(url, method=method, payload=payload)
             status = int(res["status"])

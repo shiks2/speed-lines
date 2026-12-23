@@ -1,15 +1,50 @@
+import pytest
 from fastapi.testclient import TestClient
+import time
 
 from railway_seat_finder import server
+from railway_seat_finder.clock import StandDownError
 from railway_seat_finder.models import StationStop
 
 
 def test_health_and_validation_errors():
     client = TestClient(server.app)
-    assert client.get("/api/health").json() == {"status": "ok"}
+    health = client.get("/api/health").json()
+    assert health["status"] == "ok"
+    assert isinstance(health["stand_down"], bool)
+    assert health["stand_down_window"] == "09:45-11:30 IST"
 
     bad = client.get("/api/trains", params={"src": "", "dest": "MJ", "date": "20270214"})
     assert bad.status_code == 400
+
+
+def test_backend_never_starts_a_browser_during_stand_down(inside_stand_down_clock):
+    backend = server._AppBackend(clock=inside_stand_down_clock)
+    backend.start()
+    assert backend._browser is None
+    assert backend.stand_down_status()["stand_down"] is True
+    with pytest.raises(StandDownError):
+        backend.get_trains("ADI", "MJ", "20270214", "GN")
+    backend.stop()
+
+
+def test_watcher_closes_browser_when_the_window_opens(inside_stand_down_clock):
+    class _StubBrowser:
+        closed = False
+
+        def __exit__(self, *args):
+            _StubBrowser.closed = True
+
+    backend = server._AppBackend(clock=inside_stand_down_clock, watch_interval_sec=0.05)
+    backend.start()
+    backend._browser = _StubBrowser()  # type: ignore[assignment]
+    for _ in range(50):
+        if _StubBrowser.closed:
+            break
+        time.sleep(0.05)
+    assert _StubBrowser.closed is True
+    assert backend._browser is None
+    backend.stop()
 
 
 def test_list_trains_and_stream_seats(monkeypatch):

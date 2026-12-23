@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from .browser_client import RailwayApiError, RateLimitError
+from .clock import StandDownError
 from .railway_api import RailwayApiClient
 from .models import SearchConfig, SeatResult
 from .route_planner import build_candidates
@@ -74,6 +75,9 @@ class SeatFinderService:
         except RateLimitError as exc:
             self.incomplete = True
             _emit(f"[INCOMPLETE] Search stopped early: {exc}", on_progress)
+        except StandDownError as exc:
+            self.incomplete = True
+            _emit(f"[STAND DOWN] {exc}", on_progress)
         return sorted(results, key=lambda r: (0 if _is_confirmed(r.status) else 1, r.fare, r.extra_km))
 
     def _search_train(
@@ -100,7 +104,7 @@ class SeatFinderService:
 
         try:
             stops = self._api.get_schedule(t_no, config.date, from_stn)
-        except RateLimitError:
+        except (RateLimitError, StandDownError):
             raise
         except Exception as exc:
             _emit(f"[SKIP TRAIN] {t_no} schedule failed: {exc}", on_progress)
@@ -146,7 +150,7 @@ class SeatFinderService:
                     continue
                 status = str(day_entry.get("availablityStatus", ""))
                 fare = int(float(avl.get("totalFare") or 0))
-            except RateLimitError:
+            except (RateLimitError, StandDownError):
                 raise
             except RailwayApiError as exc:
                 consecutive_api_errors += 1

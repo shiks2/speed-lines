@@ -137,11 +137,67 @@ export default function App() {
 
   const esRef = useRef<EventSource | null>(null);
 
+  const [standDown, setStandDown] = useState<{
+    stand_down?: boolean;
+    stand_down_window?: string;
+    resumes_at?: string | null;
+    time_source?: string;
+  } | null>(null);
+
   useEffect(() => {
     return () => {
       esRef.current?.close();
     };
   }, []);
+
+  async function fetchHealth() {
+    try {
+      const res = await fetch("/api/health");
+      if (!res.ok) return;
+      const data = await res.json();
+      setStandDown(data);
+      if (data.stand_down) {
+        esRef.current?.close();
+        setSearchingSeats(false);
+      }
+    } catch {
+      /* keep the last known state */
+    }
+  }
+
+  useEffect(() => {
+    fetchHealth();
+    const timer = setInterval(fetchHealth, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  if (standDown?.stand_down) {
+    return (
+      <div className="app-shell">
+        <div className="standdown-screen">
+          <div className="standdown-panel">
+            <div className="standdown-mark">
+              <TrainIcon size={22} />
+            </div>
+            <h1>Standing down for tatkal bookings</h1>
+            <p>
+              Between {standDown.stand_down_window ?? "09:45-11:30 IST"}, Speed Lines sends nothing
+              to the railway portal so real passengers get the quota first. The clock is read from
+              {standDown.time_source ? ` ${standDown.time_source}` : " a trusted time source"}, not
+              from your device.
+            </p>
+            <div className="standdown-meta mono">
+              <span>Resumes at {standDown.resumes_at ?? "11:30 IST"}</span>
+              <span>Time source: {standDown.time_source ?? "unknown"}</span>
+            </div>
+            <button type="button" className="btn btn-primary" onClick={fetchHealth}>
+              Check again
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   function handleSwapStations() {
     setSrc(dest);
@@ -491,7 +547,7 @@ export default function App() {
         {seatError && <div className="banner banner-error">{seatError}</div>}
         {incomplete && (
           <div className="banner banner-warn">
-            Search stopped early due to rate limits or upstream errors; showing partial results.
+            Search stopped early (rate limit, upstream error, or peak booking window); showing partial results.
           </div>
         )}
 

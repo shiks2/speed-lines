@@ -1,7 +1,7 @@
 [project]
 name = "railway-seat-finder"
 version = "0.1.0"
-description = "Add your description here"
+description = "Find confirmed Indian railway seats when your direct route is waitlisted, by checking nearby earlier-boarding and extended-destination stops."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

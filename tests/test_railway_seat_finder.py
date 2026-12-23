@@ -1,6 +1,7 @@
 import pytest
 
 from railway_seat_finder.browser_client import BrowserClient, RailwayApiError, RateLimitError
+from railway_seat_finder.clock import StandDownError
 from railway_seat_finder.models import SearchConfig, StationStop
 from railway_seat_finder.railway_api import RailwayApiClient
 from railway_seat_finder.route_planner import build_candidates
@@ -157,6 +158,22 @@ def test_skip_reasons_and_single_progress_emit(caplog):
     assert caplog.records == []
 
 
+def test_stand_down_stops_search_and_marks_incomplete():
+    api = _StubApi(responses={})
+
+    def raise_stand_down(*args, **kwargs):
+        raise StandDownError("Standing down during the peak booking window.")
+
+    api.check_availability = raise_stand_down  # type: ignore[method-assign]
+    cfg = SearchConfig(src="C", dest="D", date="20270214", request_delay_sec=0)
+    finder = SeatFinderService(api)
+    logs: list[str] = []
+    results = finder.find_seats(cfg, on_progress=logs.append)
+    assert results == []
+    assert finder.incomplete is True
+    assert any("[STAND DOWN]" in line for line in logs)
+
+
 def test_route_planner_allow_both_and_cap():
     cands = build_candidates(
         _make_stops(), "C", "D", "20270214", allow_both=True, max_candidates=3
@@ -166,8 +183,8 @@ def test_route_planner_allow_both_and_cap():
     assert any(c.strategy == "both" and c.from_stn == "A" and c.to_stn == "E" for c in all_cands)
 
 
-def test_browser_client_refreshes_once_on_non_json_not_on_429():
-    client = BrowserClient()
+def test_browser_client_refreshes_once_on_non_json_not_on_429(outside_stand_down_clock):
+    client = BrowserClient(clock=outside_stand_down_clock)
     refreshes = 0
 
     def fake_refresh():

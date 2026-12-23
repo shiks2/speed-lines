@@ -1,6 +1,7 @@
 import logging
 
 from railway_seat_finder.browser_client import BrowserClient
+from railway_seat_finder.clock import StandDownError
 from railway_seat_finder.models import SearchConfig
 from railway_seat_finder.railway_api import RailwayApiClient
 from railway_seat_finder.seat_finder import SeatFinderService
@@ -19,10 +20,14 @@ def main() -> None:
         max_next_stops=3,
     )
 
-    with BrowserClient(headless=False) as browser:
-        api = RailwayApiClient(browser)
-        finder = SeatFinderService(api)
-        matches = finder.find_seats(config, on_progress=print)
+  try:
+        with BrowserClient(headless=False) as browser:
+            api = RailwayApiClient(browser)
+            finder = SeatFinderService(api)
+            matches = finder.find_seats(config, on_progress=print)
+    except StandDownError as exc:
+        print(f"\n{exc}")
+        return
 
     print("\n=== BEST AVAILABLE OPTIONS ===")
     if finder.incomplete:

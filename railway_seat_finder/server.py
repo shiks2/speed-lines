@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 import json
+import logging
 from pathlib import Path
 import queue
 import threading
@@ -14,12 +15,22 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .browser_client import BrowserClient, RailwayApiError, RateLimitError
+from .clock import (
+    STAND_DOWN_LABEL,
+    STAND_DOWN_RESUME_LABEL,
+    StandDownError,
+    TrustedClock,
+    stand_down_message,
+)
 from .models import SearchConfig
 from .railway_api import RailwayApiClient
 from .seat_finder import SeatFinderService
 
 TRAINS_TTL_SEC = 300
 SCHEDULE_TTL_SEC = 3600
+WATCH_INTERVAL_SEC = 30.0
+
+logger = logging.getLogger(__name__)
 
 
 class _TtlCache:
@@ -44,17 +55,34 @@ class _TtlCache:
 class _AppBackend:
     """Single-thread worker around Playwright sync BrowserClient with TTL caching."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        clock: TrustedClock | None = None,
+        watch_interval_sec: float = WATCH_INTERVAL_SEC,
+    ) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="playwright")
+        self._clock = clock or TrustedClock()
+        self._watch_interval_sec = watch_interval_sec
+        self._stop_event = threading.Event()
+        self._watcher: threading.Thread | None = None
         self._browser: BrowserClient | None = None
         self._api: RailwayApiClient | None = None
         self._trains_cache = _TtlCache(TRAINS_TTL_SEC)
         self._schedule_cache = _TtlCache(SCHEDULE_TTL_SEC)
 
     def _start_sync(self) -> None:
-        self._browser = BrowserClient(headless=True)
+        """Runs on the worker thread; never opens a browser inside the stand-down window."""
+        if self._api is not None:
+            return
+        if self._clock.in_stand_down_window():
+            raise StandDownError(stand_down_message())
+        self._browser = BrowserClient(headless=True, clock=self._clock)
         self._browser.__enter__()
         self._api = RailwayApiClient(self._browser)
+
+    def _ensure_started(self) -> None:
+        if self._api is None:
+            self._start_sync()
 
     def _stop_sync(self) -> None:
         if self._browser:
@@ -63,13 +91,51 @@ class _AppBackend:
             self._api = None
 
     def start(self) -> None:
-        self._executor.submit(self._start_sync).result()
+        """Read the trusted clock first; only launch a browser when it is safe to do so."""
+        self._clock.sync()
+        if self._clock.in_stand_down_window():
+            logger.info(
+                "Peak booking window %s active; browser session not started.", STAND_DOWN_LABEL
+            )
+        else:
+            try:
+                self._executor.submit(self._start_sync).result()
+            except StandDownError:
+                logger.info("Peak booking window opened during startup; browser not started.")
+        self._watcher = threading.Thread(target=self._watch, daemon=True)
+        self._watcher.start()
+
+    def _watch(self) -> None:
+        """Closes the browser session whenever the peak booking window is open."""
+        while not self._stop_event.wait(self._watch_interval_sec):
+            if self._browser is None:
+                continue
+            try:
+                if self._clock.in_stand_down_window():
+                    logger.info("Peak booking window opened; closing the browser session.")
+                    self._executor.submit(self._stop_sync).result()
+            except Exception:
+                logger.exception("Stand-down watcher failed.")
 
     def stop(self) -> None:
+        self._stop_event.set()
+        if self._watcher:
+            self._watcher.join(timeout=5)
         self._executor.submit(self._stop_sync).result()
         self._executor.shutdown(wait=True)
 
+    def stand_down_status(self) -> dict[str, Any]:
+        active = self._clock.in_stand_down_window()
+        return {
+            "stand_down": active,
+            "stand_down_window": STAND_DOWN_LABEL,
+            "resumes_at": STAND_DOWN_RESUME_LABEL if active else None,
+            "time_source": self._clock.source,
+            "browser_started": self._browser is not None,
+        }
+
     def _get_trains_sync(self, src: str, dest: str, date: str, quota: str) -> list[dict[str, Any]]:
+        self._ensure_started()
         if not self._api:
             raise RuntimeError("Backend browser session is not initialized.")
         return self._api.get_trains(src, dest, date, quota)
@@ -90,6 +156,7 @@ class _AppBackend:
             return [asdict(s) for s in cached]
 
         def _fetch():
+            self._ensure_started()
             if not self._api:
                 raise RuntimeError("Backend browser session is not initialized.")
             return self._api.get_schedule(train_no, date, from_stn)
@@ -113,6 +180,7 @@ class _AppBackend:
         config: SearchConfig,
         on_progress,
     ) -> tuple[list[dict[str, Any]], bool]:
+        self._ensure_started()
         if not self._api:
             raise RuntimeError("Backend browser session is not initialized.")
         api_proxy = _CachedScheduleApi(self._api, self._schedule_cache)
@@ -171,8 +239,8 @@ app.add_middleware(
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> dict[str, Any]:
+    return {"status": "ok", **_backend.stand_down_status()}
 
 
 @app.get("/api/trains")
@@ -189,6 +257,8 @@ def list_trains(
 
     try:
         trains = _backend.get_trains(cfg.src, cfg.dest, cfg.date, cfg.quota)
+    except StandDownError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except RateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except RailwayApiError as exc:
@@ -208,6 +278,8 @@ def get_train_schedule(
         raise HTTPException(status_code=400, detail="from_stn must be non-empty.")
     try:
         stops = _backend.get_schedule(train_no, date, stn)
+    except StandDownError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except RateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except RailwayApiError as exc:
