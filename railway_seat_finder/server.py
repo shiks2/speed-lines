@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -222,6 +223,12 @@ _backend = _AppBackend()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(
+        lambda l, ctx: None
+        if isinstance(ctx.get("exception"), ConnectionResetError)
+        else l.default_exception_handler(ctx)
+    )
     _backend.start()
     try:
         yield
