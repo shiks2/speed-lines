@@ -86,9 +86,9 @@ uv run python run.py test    # Run the unit test suite
 
 ### Web UI Workflow
 
-1. Enter **From**, **To**, **Journey Date**, and **Class** (with **Quota**, **Earlier Stops**, **Extended Stops**, **Max Checks / Train**, and **Allow combined pairs** under **Advanced Options**).
-2. Choose **Find Trains** to dock the search bar and load matching trains with departure/arrival timings and available class chips.
-3. Click a train (or click any class chip directly on a train card) to stream live station-by-station availability into the **Track Schematic** and ranked results table (desktop side-by-side, mobile pop-over sheet). Use **Stop** to cancel an active scan or toggle between light and dark mode from the top bar.
+1. Search **From** and **To** using the searchable station dropdowns (or enter station codes directly), pick a **Journey date** and **Class** (with **Quota**, **Earlier stops**, **Farther stops**, **Maximum checks**, and **Check combined pairs** under **Advanced options**).
+2. Choose **Find trains** to dock the sticky search bar at the top and load matching trains in an independently scrollable list with departure/arrival timings and available class chips.
+3. Click a train (or click any class chip directly on a train card) to stream live station-by-station availability into the **Track schematic**, best-option card, and ranked results table (desktop side-by-side, mobile full-height bottom sheet). Use **Stop** to cancel an active scan, toggle between **Light** and **Dark** mode from the top bar, or use the bottom-right scroll-to-top button when scrolled down.
 
 ## Configuration Options (`SearchConfig`)
 
