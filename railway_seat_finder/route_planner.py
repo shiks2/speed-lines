@@ -14,6 +14,7 @@ def build_candidates(
     max_prev: int | None = None,
     max_next: int | None = None,
     allow_both: bool = False,
+    allow_later_boarding: bool = False,
     max_candidates: int | None = None,
 ) -> list[RouteCandidate]:
     """Generate station combinations ordered by extra distance, starting with the direct route."""
@@ -90,6 +91,21 @@ def build_candidates(
                         strategy="both",
                     )
                 )
+
+    if allow_later_boarding:
+        for stop in valid_stops[src_idx + 1 : dest_idx]:
+            if stop.boarding_disabled:
+                continue
+            day_diff = stop.day_count - src_stop.day_count
+            alternates.append(
+                RouteCandidate(
+                    from_stn=stop.code,
+                    to_stn=dest,
+                    journey_date=_shift_date(date, day_diff),
+                    extra_km=stop.distance - src_stop.distance,
+                    strategy="later_boarding",
+                )
+            )
 
     alternates.sort(key=lambda c: c.extra_km)
     ordered = [direct, *alternates]

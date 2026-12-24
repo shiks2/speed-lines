@@ -305,6 +305,7 @@ def stream_train_seats(
     max_prev_stops: int | None = Query(None),
     max_next_stops: int | None = Query(None),
     allow_both: bool = Query(False),
+    allow_later_boarding: bool = Query(False),
     max_candidates: int = Query(20),
 ) -> StreamingResponse:
     try:
@@ -317,6 +318,7 @@ def stream_train_seats(
             max_prev_stops=max_prev_stops,
             max_next_stops=max_next_stops,
             allow_both=allow_both,
+            allow_later_boarding=allow_later_boarding,
             max_candidates=max_candidates,
         )
     except ValueError as exc:

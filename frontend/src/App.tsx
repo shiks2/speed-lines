@@ -64,6 +64,15 @@ interface HealthStatus {
   resumes_at: string | null;
 }
 
+interface ScheduleStop {
+  code: string;
+  name: string;
+  distance: number;
+  day_count: number;
+  boarding_disabled: boolean;
+  active: boolean;
+}
+
 const CLASSES = ["SL", "3A", "2A", "1A", "3E", "CC", "2S"];
 const QUOTAS = ["GN", "TQ", "PT", "LD", "SS"];
 
@@ -117,8 +126,13 @@ function formatStatusLabel(status: string, kind: SchematicNode["kind"]): string 
 function formatStrategyLabel(strategy: string): string {
   const s = strategy.trim().toLowerCase();
   if (s === "direct") return "Direct";
-  if (s === "prev_boarding" || s === "board_earlier") return "Board earlier";
-  if (s === "next_alighting" || s === "go_farther") return "Go farther";
+  if (s === "earlier_boarding" || s === "prev_boarding" || s === "board_earlier") {
+    return "Board earlier";
+  }
+  if (s === "extended_dest" || s === "next_alighting" || s === "go_farther") {
+    return "Go farther";
+  }
+  if (s === "later_boarding") return "Board later";
   if (s === "both") return "Both ends";
   return strategy;
 }
@@ -190,6 +204,7 @@ export default function App() {
   const [maxPrev, setMaxPrev] = useState("3");
   const [maxNext, setMaxNext] = useState("3");
   const [allowBoth, setAllowBoth] = useState(false);
+  const [allowLaterBoarding, setAllowLaterBoarding] = useState(false);
   const [maxCandidates, setMaxCandidates] = useState("20");
 
   const [trains, setTrains] = useState<TrainSummary[]>([]);
@@ -205,6 +220,11 @@ export default function App() {
   const [traceLines, setTraceLines] = useState<string[]>([]);
   const [incomplete, setIncomplete] = useState(false);
   const [seatError, setSeatError] = useState<string | null>(null);
+
+  const [routeTrain, setRouteTrain] = useState<TrainSummary | null>(null);
+  const [routeStops, setRouteStops] = useState<ScheduleStop[]>([]);
+  const [loadingRoute, setLoadingRoute] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
 
   const esRef = useRef<EventSource | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
@@ -306,6 +326,31 @@ export default function App() {
     setSelectedTrain(null);
   }
 
+  async function handleOpenRoute(train: TrainSummary) {
+    setRouteTrain(train);
+    setRouteStops([]);
+    setRouteError(null);
+    setLoadingRoute(true);
+    try {
+      const params = new URLSearchParams({
+        date: toCompactDate(dateIso),
+        from_stn: train.fromStnCode || src.trim().toUpperCase(),
+      });
+      const res = await fetch(
+        `/api/trains/${encodeURIComponent(train.trainNumber)}/schedule?${params.toString()}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `Failed to fetch train route (${res.status})`);
+      }
+      setRouteStops(data.stops || []);
+    } catch (err) {
+      setRouteError(err instanceof Error ? err.message : "Failed to load train route.");
+    } finally {
+      setLoadingRoute(false);
+    }
+  }
+
   function handleSelectTrain(train: TrainSummary, overrideClass?: string) {
     const activeClass = overrideClass || travelClass;
     if (overrideClass) setTravelClass(overrideClass);
@@ -326,6 +371,7 @@ export default function App() {
       travel_class: activeClass,
       quota,
       allow_both: String(allowBoth),
+      allow_later_boarding: String(allowLaterBoarding),
       max_candidates: maxCandidates || "20",
     });
     if (maxPrev.trim() !== "") params.set("max_prev_stops", maxPrev.trim());
@@ -510,6 +556,86 @@ export default function App() {
             />
             <span>Check combined pairs</span>
           </label>
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={allowLaterBoarding}
+              onChange={(e) => setAllowLaterBoarding(e.target.checked)}
+            />
+            <span>Check later boarding (General → Reserved)</span>
+          </label>
+        </div>
+
+        <div className="shadcn-card" role="region" aria-label="Advanced options guide">
+          <div className="shadcn-card-header">
+            <div className="shadcn-card-title">How advanced options work</div>
+            <div className="shadcn-card-desc">
+              Tune how far outward (or inward) Speed Lines searches around your direct route.
+            </div>
+          </div>
+          <div className="shadcn-card-content">
+            <div className="param-guide-grid">
+              <div className="param-guide-item">
+                <span className="param-guide-name">Quota</span>
+                <span className="param-guide-text">
+                  Booking quota checked for each station pair.
+                </span>
+                <span className="param-guide-example">
+                  Ex: GN (General), TQ (Tatkal), LD (Ladies)
+                </span>
+              </div>
+
+              <div className="param-guide-item">
+                <span className="param-guide-name">Earlier stops</span>
+                <span className="param-guide-text">
+                  Stops before your origin. Book from there and set boarding to your station.
+                </span>
+                <span className="param-guide-example">
+                  Ex: 3 → checks ANND → MJ, BRC → MJ
+                </span>
+              </div>
+
+              <div className="param-guide-item">
+                <span className="param-guide-name">Farther stops</span>
+                <span className="param-guide-text">
+                  Stops after your destination. Book farther and get down early.
+                </span>
+                <span className="param-guide-example">
+                  Ex: 3 → checks ADI → PALI, ADI → JU
+                </span>
+              </div>
+
+              <div className="param-guide-item">
+                <span className="param-guide-name">Maximum checks</span>
+                <span className="param-guide-text">
+                  Max station pairs checked per train before stopping (~1.5s each).
+                </span>
+                <span className="param-guide-example">
+                  Ex: 20 → stops after 20 pairs
+                </span>
+              </div>
+
+              <div className="param-guide-item">
+                <span className="param-guide-name">Check combined pairs</span>
+                <span className="param-guide-text">
+                  Combines earlier boarding with farther destination stops.
+                </span>
+                <span className="param-guide-example">
+                  Ex: BRC → PALI for an ADI → MJ search
+                </span>
+              </div>
+
+              <div className="param-guide-item">
+                <span className="param-guide-name">Check later boarding</span>
+                <span className="param-guide-text">
+                  Checks stops ahead on your route. Travel General to that stop, then switch.
+                </span>
+                <span className="param-guide-example">
+                  Ex: MSH → MJ (unreserved ADI → MSH)
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       </details>
     </>
@@ -562,7 +688,11 @@ export default function App() {
               {hasBoardingReminder && (
                 <div className="reminder-box is-primary">
                   <BoardingIcon size={18} />
-                  <p>Select {userFrom} as your boarding point while booking.</p>
+                  <p>
+                    {bestOption.strategy === "later_boarding"
+                      ? `Board in General coach at ${userFrom} (unreserved ticket to ${bestOption.from_stn}), then move to your reserved seat at ${bestOption.from_stn}.`
+                      : `Select ${userFrom} as your boarding point while booking.`}
+                  </p>
                 </div>
               )}
               {hasAlightingReminder && (
@@ -706,7 +836,20 @@ export default function App() {
                     >
                       <div className="train-card-top">
                         <span className="mono train-num">{t.trainNumber}</span>
-                        {t.duration && <span className="mono train-meta">{t.duration}</span>}
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          {t.duration && <span className="mono train-meta">{t.duration}</span>}
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ minHeight: "26px", padding: "2px 8px" }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenRoute(t);
+                            }}
+                          >
+                            Train route
+                          </button>
+                        </div>
                       </div>
                       <h2 className="title-md">{t.trainName || "Express"}</h2>
                       <span className="mono train-meta">{routeLine}</span>
@@ -1263,6 +1406,86 @@ export default function App() {
         >
           <ArrowUpIcon size={20} />
         </button>
+      )}
+
+      {routeTrain && (
+        <div
+          className="route-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Train route for ${routeTrain.trainNumber}`}
+          onClick={() => setRouteTrain(null)}
+        >
+          <div className="route-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="route-modal-header">
+              <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span className="mono title-md">{routeTrain.trainNumber}</span>
+                  <h2 className="title-md">{routeTrain.trainName || "Train route"}</h2>
+                </div>
+                <span className="mono body-sm muted-text">
+                  {routeStops.length > 0 ? `${routeStops.length} stops` : "Full schedule"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="Close train route"
+                onClick={() => setRouteTrain(null)}
+              >
+                <CloseIcon size={20} />
+              </button>
+            </header>
+
+            <div className="route-modal-body">
+              {loadingRoute ? (
+                <p className="mono body-sm muted-text">Loading train route…</p>
+              ) : routeError ? (
+                <div className="state-card is-danger">
+                  <p className="muted-text">{routeError}</p>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => handleOpenRoute(routeTrain)}
+                    >
+                      <RefreshIcon size={18} />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <ol className="route-stop-list">
+                  {routeStops.map((s, idx) => {
+                    const isOrigin = s.code === userFrom;
+                    const isDest = s.code === userTo;
+                    return (
+                      <li
+                        key={`${s.code}-${idx}`}
+                        className={`route-stop-row ${
+                          isOrigin || isDest ? "is-endpoint" : ""
+                        } ${!s.active ? "is-inactive" : ""}`}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+                          <span className="mono route-stop-code">{s.code}</span>
+                          <span className="route-stop-name">{s.name}</span>
+                          {isOrigin && <span className="badge badge-checking">From</span>}
+                          {isDest && <span className="badge badge-confirmed">To</span>}
+                          {s.boarding_disabled && (
+                            <span className="badge badge-skipped">No boarding</span>
+                          )}
+                        </div>
+                        <span className="mono body-sm muted-text" style={{ flexShrink: 0 }}>
+                          {s.distance} km · Day {s.day_count}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -118,6 +118,7 @@ class SeatFinderService:
             max_prev=config.max_prev_stops,
             max_next=config.max_next_stops,
             allow_both=config.allow_both,
+            allow_later_boarding=config.allow_later_boarding,
             max_candidates=config.max_candidates,
         )
         if not candidates:

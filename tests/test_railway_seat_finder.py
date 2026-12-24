@@ -218,3 +218,28 @@ def test_railway_api_skips_malformed_schedule_stops():
 
     stops = RailwayApiClient(_FakeBrowser()).get_schedule("12901", "20270214", "C")
     assert len(stops) == 1 and stops[0].code == "D"
+
+
+def test_build_candidates_later_boarding():
+    stops = [
+        StationStop(code="BRC", name="Vadodara", distance=0, day_count=1, boarding_disabled=False, active=True),
+        StationStop(code="ADI", name="Ahmedabad", distance=100, day_count=1, boarding_disabled=False, active=True),
+        StationStop(code="MSH", name="Mahesana", distance=168, day_count=1, boarding_disabled=False, active=True),
+        StationStop(code="PNU", name="Palanpur", distance=233, day_count=1, boarding_disabled=False, active=True),
+        StationStop(code="MJ", name="Marwar Jn", distance=400, day_count=2, boarding_disabled=False, active=True),
+    ]
+    cands = build_candidates(
+        stops,
+        src="ADI",
+        dest="MJ",
+        date="20270214",
+        max_prev=0,
+        max_next=0,
+        allow_later_boarding=True,
+    )
+    later = [c for c in cands if c.strategy == "later_boarding"]
+    assert [(c.from_stn, c.to_stn, c.extra_km, c.journey_date) for c in later] == [
+        ("MSH", "MJ", 68, "20270214"),
+        ("PNU", "MJ", 133, "20270214"),
+    ]
+

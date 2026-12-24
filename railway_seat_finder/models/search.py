@@ -13,6 +13,7 @@ class SearchConfig:
     max_next_stops: int | None = None  # None = all stops up to train destination
     request_delay_sec: float = 1.5
     allow_both: bool = False
+    allow_later_boarding: bool = False
     max_candidates: int = 20
 
     def __post_init__(self) -> None:
