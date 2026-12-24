@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -180,13 +180,16 @@ class _AppBackend:
         train: dict[str, Any],
         config: SearchConfig,
         on_progress,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         self._ensure_started()
         if not self._api:
             raise RuntimeError("Backend browser session is not initialized.")
         api_proxy = _CachedScheduleApi(self._api, self._schedule_cache)
         finder = SeatFinderService(api_proxy)  # type: ignore[arg-type]
-        results = finder.find_seats_for_train(train, config, on_progress=on_progress)
+        results = finder.find_seats_for_train(
+            train, config, on_progress=on_progress, cancel_event=cancel_event
+        )
         return [asdict(r) for r in results], finder.incomplete
 
     def search_train_seats(
@@ -194,9 +197,10 @@ class _AppBackend:
         train: dict[str, Any],
         config: SearchConfig,
         on_progress,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         return self._executor.submit(
-            self._search_train_seats_sync, train, config, on_progress
+            self._search_train_seats_sync, train, config, on_progress, cancel_event
         ).result()
 
 
@@ -296,6 +300,7 @@ def get_train_schedule(
 
 @app.get("/api/trains/{train_no}/seats")
 def stream_train_seats(
+    request: Request,
     train_no: str,
     src: str = Query(...),
     dest: str = Query(...),
@@ -333,6 +338,7 @@ def stream_train_seats(
     }
 
     events: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+    cancel_event = threading.Event()
 
     def worker() -> None:
         try:
@@ -340,6 +346,7 @@ def stream_train_seats(
                 train,
                 cfg,
                 on_progress=lambda line: events.put(("progress", {"line": line})),
+                cancel_event=cancel_event,
             )
             events.put(("done", {"results": results, "incomplete": incomplete}))
         except Exception as exc:
@@ -349,13 +356,23 @@ def stream_train_seats(
 
     threading.Thread(target=worker, daemon=True).start()
 
-    def event_stream():
-        while True:
-            item = events.get()
-            if item is None:
-                break
-            event_name, payload = item
-            yield f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
+    async def event_stream():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    item = events.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.05)
+                    continue
+                if item is None:
+                    break
+                event_name, payload = item
+                yield f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
+        finally:
+            cancel_event.set()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

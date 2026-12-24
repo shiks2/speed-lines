@@ -84,7 +84,7 @@ def test_list_trains_and_stream_seats(monkeypatch):
         lambda *a: sample_train,
     )
 
-    def fake_search(train, cfg, on_progress):
+    def fake_search(train, cfg, on_progress, cancel_event=None):
         on_progress("Checking 12901 GUJ MAIL (ADI -> MJ)...")
         on_progress("  ADI -> MJ (+0 km) | AVAILABLE-0005 | Rs.320")
         return (

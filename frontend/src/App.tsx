@@ -132,7 +132,7 @@ function formatStrategyLabel(strategy: string): string {
   if (s === "extended_dest" || s === "next_alighting" || s === "go_farther") {
     return "Go farther";
   }
-  if (s === "later_boarding") return "Board later";
+  if (s === "later_boarding") return "Board later (+ General)";
   if (s === "both") return "Both ends";
   return strategy;
 }
@@ -229,8 +229,8 @@ export default function App() {
   const esRef = useRef<EventSource | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
 
-  async function fetchHealth() {
-    setCheckingHealth(true);
+  async function fetchHealth(silent = false) {
+    if (!silent) setCheckingHealth(true);
     try {
       const res = await fetch("/api/health");
       if (res.ok) {
@@ -240,15 +240,17 @@ export default function App() {
     } catch {
       // Ignore transient health check failure
     } finally {
-      setCheckingHealth(false);
+      if (!silent) setCheckingHealth(false);
     }
   }
 
   useEffect(() => {
     fetchHealth();
+    const healthTimer = window.setInterval(() => fetchHealth(true), 30_000);
     const onScroll = () => setShowScrollTop(window.scrollY > 200);
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      window.clearInterval(healthTimer);
       window.removeEventListener("scroll", onScroll);
       esRef.current?.close();
     };
@@ -679,7 +681,11 @@ export default function App() {
               <span className={compact ? "mono title-md" : "mono headline-lg"}>
                 ₹{bestOption.fare}
               </span>
-              {!compact && <p className="body-sm muted-text">Ticket fare</p>}
+              {bestOption.strategy === "later_boarding" ? (
+                <p className="body-sm muted-text">+ General ticket</p>
+              ) : (
+                !compact && <p className="body-sm muted-text">Ticket fare</p>
+              )}
             </div>
           </div>
 
@@ -690,7 +696,7 @@ export default function App() {
                   <BoardingIcon size={18} />
                   <p>
                     {bestOption.strategy === "later_boarding"
-                      ? `Board in General coach at ${userFrom} (unreserved ticket to ${bestOption.from_stn}), then move to your reserved seat at ${bestOption.from_stn}.`
+                      ? `Board in General coach at ${userFrom} (buy a separate unreserved ticket to ${bestOption.from_stn}; requires a General coach and time to move to your reserved coach at ${bestOption.from_stn}).`
                       : `Select ${userFrom} as your boarding point while booking.`}
                   </p>
                 </div>
@@ -705,6 +711,82 @@ export default function App() {
           )}
         </div>
       </article>
+    );
+  };
+
+  const renderResultsTable = (compact = false) => {
+    if (results.length === 0) return null;
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div className="section-heading-row">
+          <h3 className="title-md">Other checked pairs</h3>
+          {!compact && (
+            <span className="body-sm muted-text">
+              Sorted: confirmed first, then fare, then extra km
+            </span>
+          )}
+        </div>
+
+        <div className="table-wrap">
+          <table className="results-table">
+            <thead>
+              <tr>
+                <th scope="col">Route</th>
+                <th scope="col">Date</th>
+                <th scope="col">Status</th>
+                <th scope="col" className="text-right">
+                  Extra km
+                </th>
+                <th scope="col" className="text-right">
+                  Fare
+                </th>
+                <th scope="col">Type</th>
+              </tr>
+            </thead>
+            <tbody>
+              {results.map((r, i) => {
+                const k = classifyStatus(r.status);
+                return (
+                  <tr key={`${r.from_stn}-${r.to_stn}-${i}`}>
+                    <td className="mono" style={{ fontWeight: 500 }}>
+                      {r.from_stn} → {r.to_stn}
+                    </td>
+                    <td className="mono body-sm muted-text">
+                      {formatReadableDate(r.journey_date)}
+                    </td>
+                    <td>
+                      <span className={`badge badge-${k}`} role="status">
+                        {renderStatusIcon(k, 14)}
+                        <span>{formatStatusLabel(r.status, k)}</span>
+                      </span>
+                    </td>
+                    <td className="mono body-sm text-right">
+                      {r.extra_km > 0 ? `+${r.extra_km} km` : "0 km"}
+                    </td>
+                    <td className="mono text-right" style={{ fontWeight: 500 }}>
+                      ₹{r.fare}
+                      {r.strategy === "later_boarding" && (
+                        <span className="body-sm muted-text"> + Gen</span>
+                      )}
+                    </td>
+                    <td className="body-sm muted-text">{formatStrategyLabel(r.strategy)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {!compact && (
+          <div
+            className="muted-text"
+            style={{ display: "flex", alignItems: "center", gap: "6px", padding: "4px" }}
+          >
+            <InfoIcon size={16} />
+            <p className="body-sm">Availability can change. Confirm it before you pay.</p>
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -759,7 +841,7 @@ export default function App() {
             <button
               type="button"
               className="btn btn-secondary btn-secondary-lg"
-              onClick={fetchHealth}
+              onClick={() => fetchHealth()}
               disabled={checkingHealth}
             >
               <RefreshIcon size={18} />
@@ -828,6 +910,7 @@ export default function App() {
                       className={`train-card ${isActive ? "is-active" : ""}`}
                       onClick={() => handleSelectTrain(t)}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           handleSelectTrain(t);
@@ -1050,30 +1133,48 @@ export default function App() {
                 {/* Best Option Card */}
                 {renderBestOptionCard(false)}
 
-                {/* No Open Seats Found */}
+                {/* No Open Seats Found / Incomplete Empty State */}
                 {!searchingSeats && !seatError && results.length === 0 && (
                   <article className="state-card">
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                       <span className="muted-text" style={{ display: "inline-flex" }}>
-                        <CancelIcon size={20} />
+                        {isPartial ? <WarningIcon size={20} /> : <CancelIcon size={20} />}
                       </span>
-                      <h3 className="title-md">No open seats found</h3>
+                      <h3 className="title-md">
+                        {isPartial ? "Search incomplete" : "No open seats found"}
+                      </h3>
                     </div>
                     <p className="muted-text">
-                      Checked <span className="mono">{checkedCount}</span> station pairs on{" "}
-                      {selectedTrain.trainNumber} {selectedTrain.trainName} ({travelClass}). All
-                      pairs are waitlisted or unavailable.
+                      {isPartial ? (
+                        <>
+                          Checked <span className="mono">{checkedCount}</span> station{" "}
+                          {checkedCount === 1 ? "pair" : "pairs"} on {selectedTrain.trainNumber}{" "}
+                          {selectedTrain.trainName} ({travelClass}) before stopping. None of the
+                          checked pairs had open seats; remaining pairs were not checked.
+                        </>
+                      ) : (
+                        <>
+                          Checked <span className="mono">{checkedCount}</span> station{" "}
+                          {checkedCount === 1 ? "pair" : "pairs"} on {selectedTrain.trainNumber}{" "}
+                          {selectedTrain.trainName} ({travelClass}). All checked pairs are
+                          waitlisted or unavailable.
+                        </>
+                      )}
                     </p>
                     <p className="body-sm muted-text">
-                      Try widening Earlier stops or Farther stops in Advanced options.
+                      {isPartial
+                        ? "Retry to resume checking remaining station pairs."
+                        : "Try widening Earlier stops or Farther stops in Advanced options."}
                     </p>
                     <div>
                       <button
                         type="button"
                         className="btn btn-secondary btn-secondary-lg"
-                        onClick={() => setAdvancedOpen(true)}
+                        onClick={() =>
+                          isPartial ? handleSelectTrain(selectedTrain) : setAdvancedOpen(true)
+                        }
                       >
-                        Adjust stop limits
+                        {isPartial ? "Retry search" : "Adjust stop limits"}
                       </button>
                     </div>
                   </article>
@@ -1145,73 +1246,7 @@ export default function App() {
                 )}
 
                 {/* Other Checked Pairs Table */}
-                {results.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <div className="section-heading-row">
-                      <h3 className="title-md">Other checked pairs</h3>
-                      <span className="body-sm muted-text">
-                        Sorted: confirmed first, then fare, then extra km
-                      </span>
-                    </div>
-
-                    <div className="table-wrap">
-                      <table className="results-table">
-                        <thead>
-                          <tr>
-                            <th scope="col">Route</th>
-                            <th scope="col">Date</th>
-                            <th scope="col">Status</th>
-                            <th scope="col" className="text-right">
-                              Extra km
-                            </th>
-                            <th scope="col" className="text-right">
-                              Fare
-                            </th>
-                            <th scope="col">Type</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {results.map((r, i) => {
-                            const k = classifyStatus(r.status);
-                            return (
-                              <tr key={`${r.from_stn}-${r.to_stn}-${i}`}>
-                                <td className="mono" style={{ fontWeight: 500 }}>
-                                  {r.from_stn} → {r.to_stn}
-                                </td>
-                                <td className="mono body-sm muted-text">
-                                  {formatReadableDate(r.journey_date)}
-                                </td>
-                                <td>
-                                  <span className={`badge badge-${k}`} role="status">
-                                    {renderStatusIcon(k, 14)}
-                                    <span>{formatStatusLabel(r.status, k)}</span>
-                                  </span>
-                                </td>
-                                <td className="mono body-sm text-right">
-                                  {r.extra_km > 0 ? `+${r.extra_km} km` : "0 km"}
-                                </td>
-                                <td className="mono text-right" style={{ fontWeight: 500 }}>
-                                  ₹{r.fare}
-                                </td>
-                                <td className="body-sm muted-text">
-                                  {formatStrategyLabel(r.strategy)}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div
-                      className="muted-text"
-                      style={{ display: "flex", alignItems: "center", gap: "6px", padding: "4px" }}
-                    >
-                      <InfoIcon size={16} />
-                      <p className="body-sm">Availability can change. Confirm it before you pay.</p>
-                    </div>
-                  </div>
-                )}
+                {renderResultsTable(false)}
 
                 {/* Collapsed Scan Log */}
                 {traceLines.length > 0 && (
@@ -1291,10 +1326,13 @@ export default function App() {
 
             {!searchingSeats && !seatError && results.length === 0 && (
               <article className="state-card">
-                <h3 className="title-md">No open seats found</h3>
+                <h3 className="title-md">
+                  {isPartial ? "Search incomplete" : "No open seats found"}
+                </h3>
                 <p className="body-sm muted-text">
-                  Checked {checkedCount} pairs on {selectedTrain.trainNumber}. Try widening stop
-                  limits in Advanced options.
+                  {isPartial
+                    ? `Checked ${checkedCount} ${checkedCount === 1 ? "pair" : "pairs"} on ${selectedTrain.trainNumber} before stopping. None of the checked pairs had open seats.`
+                    : `Checked ${checkedCount} ${checkedCount === 1 ? "pair" : "pairs"} on ${selectedTrain.trainNumber}. All checked pairs are waitlisted or unavailable.`}
                 </p>
               </article>
             )}
@@ -1342,6 +1380,8 @@ export default function App() {
                 </div>
               </section>
             )}
+
+            {renderResultsTable(true)}
 
             <p className="body-sm muted-text">
               Availability can change. Confirm it before you pay.

@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from datetime import datetime
 import logging
+import threading
 import time
 from typing import Any
 
@@ -49,36 +50,50 @@ class SeatFinderService:
         self,
         config: SearchConfig,
         on_progress: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> list[SeatResult]:
         trains = self._api.get_trains(config.src, config.dest, config.date, config.quota)
-        return self._run(trains, config, on_progress)
+        return self._run(trains, config, on_progress, cancel_event)
 
     def find_seats_for_train(
         self,
         train: dict[str, Any],
         config: SearchConfig,
         on_progress: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> list[SeatResult]:
-        return self._run([train], config, on_progress)
+        return self._run([train], config, on_progress, cancel_event)
 
     def _run(
         self,
         trains: list[dict[str, Any]],
         config: SearchConfig,
         on_progress: Callable[[str], None] | None,
+        cancel_event: threading.Event | None = None,
     ) -> list[SeatResult]:
         self.incomplete = False
         results: list[SeatResult] = []
         try:
             for train in trains:
-                self._search_train(train, config, results, on_progress)
+                if cancel_event is not None and cancel_event.is_set():
+                    self.incomplete = True
+                    break
+                self._search_train(train, config, results, on_progress, cancel_event)
         except RateLimitError as exc:
             self.incomplete = True
             _emit(f"[INCOMPLETE] Search stopped early: {exc}", on_progress)
         except StandDownError as exc:
             self.incomplete = True
             _emit(f"[STAND DOWN] {exc}", on_progress)
-        return sorted(results, key=lambda r: (0 if _is_confirmed(r.status) else 1, r.fare, r.extra_km))
+        return sorted(
+            results,
+            key=lambda r: (
+                0 if _is_confirmed(r.status) else 1,
+                1 if r.strategy == "later_boarding" else 0,
+                r.fare,
+                r.extra_km,
+            ),
+        )
 
     def _search_train(
         self,
@@ -86,6 +101,7 @@ class SeatFinderService:
         config: SearchConfig,
         results: list[SeatResult],
         on_progress: Callable[[str], None] | None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         t_no = str(train["trainNumber"])
         t_name = str(train.get("trainName", ""))
@@ -130,8 +146,18 @@ class SeatFinderService:
 
         consecutive_api_errors = 0
         for cand in candidates:
+            if cancel_event is not None and cancel_event.is_set():
+                self.incomplete = True
+                _emit("[STOPPED] Scan cancelled.", on_progress)
+                return
             if config.request_delay_sec > 0:
-                time.sleep(config.request_delay_sec)
+                if cancel_event is not None:
+                    if cancel_event.wait(config.request_delay_sec):
+                        self.incomplete = True
+                        _emit("[STOPPED] Scan cancelled.", on_progress)
+                        return
+                else:
+                    time.sleep(config.request_delay_sec)
             try:
                 avl = self._api.check_availability(
                     train_no=t_no,
@@ -185,5 +211,5 @@ class SeatFinderService:
                         strategy=cand.strategy,
                     )
                 )
-                if confirmed:
-                    break  # Direct or closest confirmed seat found; skip farther stops
+                if confirmed and cand.strategy != "later_boarding":
+                    break  # Direct or closest reserved-from-origin/extended confirmed seat found

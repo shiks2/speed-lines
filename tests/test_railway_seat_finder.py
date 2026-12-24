@@ -243,3 +243,72 @@ def test_build_candidates_later_boarding():
         ("PNU", "MJ", 133, "20270214"),
     ]
 
+
+def test_cancel_event_stops_seat_finder_before_next_request():
+    import threading
+
+    cancel_event = threading.Event()
+    calls: list[tuple[str, str]] = []
+
+    class _CancelApi:
+        def get_schedule(self, train_no, date, from_stn):
+            return [
+                StationStop(code="PNU", name="PALANPUR", distance=0, day_count=1, boarding_disabled=False, active=True),
+                StationStop(code="ADI", name="AHMEDABAD", distance=133, day_count=1, boarding_disabled=False, active=True),
+                StationStop(code="MJ", name="MARWAR", distance=433, day_count=1, boarding_disabled=False, active=True),
+            ]
+
+        def check_availability(self, train_no, date, from_stn, to_stn, travel_class, quota):
+            calls.append((from_stn, to_stn))
+            cancel_event.set()
+            return {
+                "totalFare": "320",
+                "avlDayList": [{"availablityDate": "14-02-2027", "availablityStatus": "GNWL10/WL5"}],
+            }
+
+    finder = SeatFinderService(_CancelApi())  # type: ignore[arg-type]
+    cfg = SearchConfig(src="ADI", dest="MJ", date="20270214", request_delay_sec=0)
+    train = {"trainNumber": "12901", "trainName": "TEST", "fromStnCode": "ADI", "toStnCode": "MJ", "avlClasses": ["SL"]}
+    results = finder.find_seats_for_train(train, cfg, cancel_event=cancel_event)
+    assert results == []
+    assert finder.incomplete is True
+    assert calls == [("ADI", "MJ")]
+
+
+def test_later_boarding_ranks_below_direct_and_does_not_break_early():
+    class _LaterApi:
+        def get_schedule(self, train_no, date, from_stn):
+            return [
+                StationStop(code="ADI", name="AHMEDABAD", distance=0, day_count=1, boarding_disabled=False, active=True),
+                StationStop(code="MSH", name="MAHESANA", distance=68, day_count=1, boarding_disabled=False, active=True),
+                StationStop(code="MJ", name="MARWAR", distance=300, day_count=1, boarding_disabled=False, active=True),
+                StationStop(code="JP", name="JAIPUR", distance=500, day_count=1, boarding_disabled=False, active=True),
+            ]
+
+        def check_availability(self, train_no, date, from_stn, to_stn, travel_class, quota):
+            if (from_stn, to_stn) == ("ADI", "MJ"):
+                status, fare = "GNWL10/WL5", "320"
+            elif (from_stn, to_stn) == ("MSH", "MJ"):
+                status, fare = "AVAILABLE-0005", "200"
+            else:
+                status, fare = "AVAILABLE-0003", "450"
+            return {
+                "totalFare": fare,
+                "avlDayList": [{"availablityDate": "14-02-2027", "availablityStatus": status}],
+            }
+
+    finder = SeatFinderService(_LaterApi())  # type: ignore[arg-type]
+    cfg = SearchConfig(
+        src="ADI",
+        dest="MJ",
+        date="20270214",
+        request_delay_sec=0,
+        allow_later_boarding=True,
+    )
+    train = {"trainNumber": "12901", "trainName": "TEST", "fromStnCode": "ADI", "toStnCode": "MJ", "avlClasses": ["SL"]}
+    results = finder.find_seats_for_train(train, cfg)
+    assert [(r.from_stn, r.to_stn, r.strategy) for r in results] == [
+        ("ADI", "JP", "extended_dest"),
+        ("MSH", "MJ", "later_boarding"),
+    ]
+
