@@ -177,10 +177,20 @@ p {
 }
 
 .docked-strip {
-  border-top: 1px solid var(--border-hairline);
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  border-bottom: 1px solid var(--border-hairline);
   background: var(--rail);
   padding-top: var(--space-md);
   padding-bottom: var(--space-md);
+}
+
+.scroll-top-btn {
+  position: fixed;
+  right: var(--space-xl);
+  bottom: var(--space-xl);
+  z-index: 40;
 }
 
 /* Buttons */
@@ -525,8 +535,8 @@ p {
   flex-direction: column;
   gap: var(--space-md);
   position: sticky;
-  top: var(--space-lg);
-  max-height: calc(100vh - 2 * var(--space-lg));
+  top: 112px;
+  max-height: calc(100vh - 128px);
 }
 
 .section-heading-row {

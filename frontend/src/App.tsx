@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { StationInput } from "./StationInput";
 import {
   AlightIcon,
+  ArrowUpIcon,
   BoardingIcon,
   CancelIcon,
   CheckCircleIcon,
@@ -178,6 +179,7 @@ export default function App() {
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [showScrollTop, setShowScrollTop] = useState(false);
 
   const [src, setSrc] = useState("ADI");
   const [dest, setDest] = useState("MJ");
@@ -224,7 +226,10 @@ export default function App() {
 
   useEffect(() => {
     fetchHealth();
+    const onScroll = () => setShowScrollTop(window.scrollY > 200);
+    window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      window.removeEventListener("scroll", onScroll);
       esRef.current?.close();
     };
   }, []);
@@ -595,13 +600,13 @@ export default function App() {
             <span>{theme === "dark" ? "Light" : "Dark"}</span>
           </button>
         </div>
-
-        {hasSearchedTrains && !health?.stand_down && (
-          <div className="docked-strip">
-            <div className="container">{renderSearchForm(true)}</div>
-          </div>
-        )}
       </header>
+
+      {hasSearchedTrains && !health?.stand_down && (
+        <div className="docked-strip">
+          <div className="container">{renderSearchForm(true)}</div>
+        </div>
+      )}
 
       {/* Peak Booking Pause (Full-Screen State) */}
       {health?.stand_down ? (
@@ -1247,6 +1252,18 @@ export default function App() {
           </p>
         </div>
       </footer>
+
+      {showScrollTop && (
+        <button
+          type="button"
+          className="btn btn-icon scroll-top-btn"
+          aria-label="Scroll to top"
+          title="Scroll to top"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+        >
+          <ArrowUpIcon size={20} />
+        </button>
+      )}
     </div>
   );
 }
